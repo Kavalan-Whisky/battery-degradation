@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>鋰電池老化模型｜循環與日曆衰減模擬</title>
+<style>
+:root{--bg:#0f172a;--card:#1e293b;--ink:#e2e8f0;--mut:#94a3b8;--acc:#f59e0b;--acc2:#38bdf8;--bad:#f87171;--ok:#4ade80}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 8px;max-width:960px;margin:auto}h1{font-size:1.45rem;margin:0 0 6px}.sub{color:var(--mut);font-size:.92rem}
+main{max-width:960px;margin:auto;padding:12px 16px 32px;display:grid;gap:14px}
+.card{background:var(--card);border-radius:14px;padding:16px}h2{font-size:1.05rem;margin:0 0 12px}
+.grid{display:grid;grid-template-columns:1fr;gap:12px}@media(min-width:640px){.grid{grid-template-columns:1fr 1fr}}
+label{display:block;font-size:.88rem;color:var(--mut)}label b{color:var(--ink);float:right}
+input[type=range]{width:100%;accent-color:var(--acc)}select{width:100%;padding:10px;border-radius:10px;background:#0b1220;color:var(--ink);border:1px solid #334155;font-size:1rem}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}@media(min-width:640px){.stats{grid-template-columns:repeat(4,1fr)}}
+.stat{background:#0b1220;border-radius:12px;padding:12px;text-align:center}.stat .v{font-size:1.35rem;font-weight:700;color:var(--acc)}.stat .k{font-size:.78rem;color:var(--mut)}
+canvas{width:100%;height:auto;display:block;background:#0b1220;border-radius:12px}
+table{width:100%;border-collapse:collapse;font-size:.9rem}td,th{padding:7px 6px;border-bottom:1px solid #334155;text-align:right}td:first-child,th:first-child{text-align:left}
+.note{font-size:.85rem;color:var(--mut)}footer{max-width:960px;margin:auto;padding:0 16px 36px;color:var(--mut);font-size:.82rem}
+.legend{font-size:.82rem;color:var(--mut)}.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin:0 4px 0 10px}
+</style>
+</head>
+<body>
+<header>
+<h1>🔋 鋰電池老化模型</h1>
+<p class="sub">循環老化（吞吐量、放電深度 DoD、充放電倍率 C-rate、溫度 Arrhenius 加速）＋日曆老化（平均 SOC、溫度、√t 時間律）的半經驗模型，推估容量衰減與 80% SOH 壽命終點（EOL）。</p>
+</header>
+<main>
+<section class="card"><h2>電池化學與使用型態</h2>
+<div class="grid">
+<div><label>化學體系預設</label>
+<select id="chem">
+<option value="NMC">NMC 三元鋰（電動車主流）</option>
+<option value="LFP">LFP 磷酸鐵鋰（長壽命）</option>
+</select></div>
+<div><label>平均電池溫度 <b id="tempV"></b></label><input type="range" id="temp" min="-10" max="55" step="1" value="25"></div>
+<div><label>平均存放 / 使用 SOC <b id="socV"></b></label><input type="range" id="soc" min="10" max="100" step="5" value="60"></div>
+<div><label>每次循環放電深度 DoD <b id="dodV"></b></label><input type="range" id="dod" min="10" max="100" step="5" value="70"></div>
+<div><label>每天循環次數（以該 DoD 計）<b id="cpdV"></b></label><input type="range" id="cpd" min="0" max="3" step="0.1" value="0.5"></div>
+<div><label>平均充放電倍率 C-rate <b id="crateV"></b></label><input type="range" id="crate" min="0.1" max="3" step="0.1" value="0.5"></div>
+<div><label>推估年限 <b id="yearsV"></b></label><input type="range" id="years" min="1" max="25" step="1" value="10"></div>
+</div>
+<p class="note">等效全循環（EFC）= 循環次數 × DoD。例如每天 0.5 次、DoD 70% ⇒ 每年約 128 EFC。快充比例高、長時間滿電停放、高溫環境都會加速衰減。</p>
+</section>
+
+<section class="card"><h2>推估結果</h2>
+<div class="stats">
+<div class="stat"><div class="v" id="sohOut">–</div><div class="k" id="sohLabel">SOH</div></div>
+<div class="stat"><div class="v" id="eolOut">–</div><div class="k">到達 80% SOH（EOL）</div></div>
+<div class="stat"><div class="v" id="efcOut">–</div><div class="k">期間累計 EFC</div></div>
+<div class="stat"><div class="v" id="domOut">–</div><div class="k">主要衰減機制</div></div>
+</div>
+<p class="legend" style="margin-top:14px">圖例：<span class="dot" style="background:#f59e0b"></span>SOH<span class="dot" style="background:#38bdf8"></span>僅日曆衰減時的 SOH<span class="dot" style="background:#f87171"></span>僅循環衰減時的 SOH<span class="dot" style="background:#94a3b8"></span>80% EOL 線</p>
+<canvas id="chart" width="880" height="420" aria-label="SOH 隨年份變化圖"></canvas>
+</section>
+
+<section class="card"><h2>逐年明細</h2>
+<div style="overflow-x:auto"><table><thead><tr><th>年份</th><th>SOH</th><th>日曆衰減</th><th>循環衰減</th><th>累計 EFC</th></tr></thead><tbody id="tbody"></tbody></table></div>
+</section>
+
+<section class="card"><h2>模型說明（簡化與示意參數）</h2>
+<p class="note">
+<b>日曆老化</b>：衰減% = k<sub>cal</sub> · Arrhenius(T, E<sub>a,cal</sub>) · (SOC/50)<sup>p</sup> · √t（t 以年計）。√t 來自 SEI 膜生長受擴散限制的經典律；SOC 越高、溫度越高，副反應越快。<br>
+<b>循環老化</b>：衰減% = k<sub>cyc</sub> · (EFC/1000) · Arrhenius(T, E<sub>a,cyc</sub>) · (DoD/0.8)<sup>q</sup> · (C-rate)<sup>r</sup>，以 80% DoD、1C 為正規化基準。深放電與高倍率（尤其低溫快充的鋰析出）會放大每 EFC 的損傷。<br>
+<b>Arrhenius 因子</b>：exp[−E<sub>a</sub>/R · (1/T − 1/T<sub>ref</sub>)]，T<sub>ref</sub>=25°C，R=8.314 J/(mol·K)。<br>
+<b>預設參數為示意值</b>（文獻量級：NMC 日曆約 2%/√年、循環約 6%/1000 EFC；LFP 約 1.4%/√年、2.5%/1000 EFC），非任何特定電芯的實測數據。真實老化還受充電截止電壓、溫度分布、析鋰、機械應力、製造差異與「膝點」（knee point）非線性加速影響，本模型以線性疊加兩機制、未建模膝點，長期推估偏樂觀。低溫下 Arrhenius 因子小於 1 只反映副反應變慢，未計入低溫充電析鋰的額外損傷。
+</p>
+</section>
+</main>
+<footer>免責聲明：本頁為教育用途的簡化模擬，參數為示意值，不構成電池設計、採購、保固或安全決策依據。實際電池壽命請以製造商規格與實測數據為準。</footer>
+
+<script>
+"use strict";
+var R_GAS=8.314, T_REF_K=298.15; // 25°C
+var CHEMISTRIES={
+  NMC:{name:"NMC 三元鋰",kCal:2.2,kCyc:6.0,eaCal:24000,eaCyc:20000,socExp:1.0,dodExp:1.3,cExp:0.5},
+  LFP:{name:"LFP 磷酸鐵鋰",kCal:1.4,kCyc:2.5,eaCal:22000,eaCyc:18000,socExp:0.7,dodExp:1.0,cExp:0.4}
+};
+function arrhenius(tempC,ea){var T=tempC+273.15;return Math.exp(-ea/R_GAS*(1/T-1/T_REF_K));}
+function socFactor(chem,socPct){return Math.pow(Math.max(socPct,0)/50,chem.socExp);}
+function dodFactor(chem,dodFrac){return Math.pow(Math.max(dodFrac,0)/0.8,chem.dodExp);}
+function crateFactor(chem,crate){return Math.pow(Math.max(crate,0),chem.cExp);}
+function efcPerYear(cyclesPerDay,dodFrac){return cyclesPerDay*365*dodFrac;}
+// fade components (%) after `years`, params: {tempC,socPct,dodFrac,cyclesPerDay,crate}
+function fadeAt(chem,p,years){
+  if(years<=0)return{cal:0,cyc:0,total:0,soh:100,efc:0};
+  var cal=chem.kCal*arrhenius(p.tempC,chem.eaCal)*socFactor(chem,p.socPct)*Math.sqrt(years);
+  var efc=efcPerYear(p.cyclesPerDay,p.dodFrac)*years;
+  var cyc=chem.kCyc*(efc/1000)*arrhenius(p.tempC,chem.eaCyc)*dodFactor(chem,p.dodFrac)*crateFactor(chem,p.crate);
+  var total=cal+cyc;
+  return{cal:cal,cyc:cyc,total:total,soh:Math.max(0,100-total),efc:efc};
+}
+function simulate(chem,p,years){
+  var steps=Math.max(1,Math.round(years*12)),out=[];
+  for(var i=0;i<=steps;i++){var t=years*i/steps,f=fadeAt(chem,p,t);
+    out.push({t:t,soh:f.soh,cal:f.cal,cyc:f.cyc,efc:f.efc});}
+  return out;
+}
+// years until SOH hits target (default 80); bisection up to maxYears, Infinity if not reached
+function yearsToSOH(chem,p,target,maxYears){
+  target=(target==null?80:target);maxYears=(maxYears==null?60:maxYears);
+  if(fadeAt(chem,p,maxYears).soh>target)return Infinity;
+  var lo=0,hi=maxYears;
+  for(var i=0;i<80;i++){var mid=(lo+hi)/2;
+    if(fadeAt(chem,p,mid).soh>target)lo=mid;else hi=mid;}
+  return (lo+hi)/2;
+}
+var state={chemId:"NMC",tempC:25,socPct:60,dodFrac:0.7,cyclesPerDay:0.5,crate:0.5,years:10};
+function params(){return{tempC:state.tempC,socPct:state.socPct,dodFrac:state.dodFrac,cyclesPerDay:state.cyclesPerDay,crate:state.crate};}
+function $(id){return document.getElementById(id);}
+function fmt(x,d){return x.toFixed(d==null?1:d);}
+function draw(series,years,eol){
+  var cv=$("chart");if(!cv)return;var ctx=cv.getContext&&cv.getContext("2d");if(!ctx)return;
+  var W=cv.width,H=cv.height,padL=56,padR=16,padT=18,padB=40;
+  ctx.clearRect(0,0,W,H);
+  var yMin=50,yMax=102;
+  function X(t){return padL+(W-padL-padR)*(t/years);}
+  function Y(v){return padT+(H-padT-padB)*(1-(v-yMin)/(yMax-yMin));}
+  ctx.strokeStyle="#334155";ctx.fillStyle="#94a3b8";ctx.font="13px sans-serif";ctx.lineWidth=1;
+  [60,70,80,90,100].forEach(function(v){ctx.beginPath();ctx.moveTo(padL,Y(v));ctx.lineTo(W-padR,Y(v));ctx.stroke();ctx.fillText(v+"%",8,Y(v)+4);});
+  for(var yr=0;yr<=years;yr+=Math.max(1,Math.round(years/5))){ctx.fillText(yr+" 年",X(yr)-12,H-14);}
+  // EOL line
+  ctx.strokeStyle="#94a3b8";ctx.setLineDash([6,5]);ctx.beginPath();ctx.moveTo(padL,Y(80));ctx.lineTo(W-padR,Y(80));ctx.stroke();ctx.setLineDash([]);
+  function line(key,color,offset){ctx.strokeStyle=color;ctx.lineWidth=2.5;ctx.beginPath();
+    series.forEach(function(s,i){var x=X(s.t),y=Y(offset?s[key]+50:s[key]);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.stroke();}
+  // fade components plotted on same % axis shifted: show as 100-fade contribution lines
+  ctx.strokeStyle="#38bdf8";ctx.lineWidth=2;ctx.beginPath();
+  series.forEach(function(s,i){var x=X(s.t),y=Y(100-s.cal);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.stroke();
+  ctx.strokeStyle="#f87171";ctx.beginPath();
+  series.forEach(function(s,i){var x=X(s.t),y=Y(100-s.cyc);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.stroke();
+  line("soh","#f59e0b",false);
+  if(isFinite(eol)&&eol<=years){ctx.fillStyle="#f59e0b";ctx.beginPath();ctx.arc(X(eol),Y(80),5,0,7);ctx.fill();
+    ctx.fillText("EOL ≈ "+fmt(eol)+" 年",Math.min(X(eol)+8,W-110),Y(80)-10);}
+}
+function render(){
+  var chem=CHEMISTRIES[state.chemId],p=params();
+  $("tempV").textContent=state.tempC+" °C";$("socV").textContent=state.socPct+" %";
+  $("dodV").textContent=Math.round(state.dodFrac*100)+" %";$("cpdV").textContent=fmt(state.cyclesPerDay)+" 次/天";
+  $("crateV").textContent=fmt(state.crate)+" C";$("yearsV").textContent=state.years+" 年";
+  var end=fadeAt(chem,p,state.years),eol=yearsToSOH(chem,p,80,60);
+  $("sohOut").textContent=fmt(end.soh)+" %";$("sohLabel").textContent=state.years+" 年後 SOH";
+  $("eolOut").textContent=isFinite(eol)?fmt(eol)+" 年":"> 60 年";
+  $("efcOut").textContent=Math.round(end.efc).toLocaleString();
+  $("domOut").textContent=end.cal>=end.cyc?"日曆老化":"循環老化";
+  var series=simulate(chem,p,state.years);draw(series,state.years,eol);
+  var rows="";
+  for(var y=0;y<=state.years;y++){var f=fadeAt(chem,p,y);
+    rows+="<tr><td>第 "+y+" 年</td><td>"+fmt(f.soh)+" %</td><td>"+fmt(f.cal,2)+" %</td><td>"+fmt(f.cyc,2)+" %</td><td>"+Math.round(f.efc).toLocaleString()+"</td></tr>";}
+  $("tbody").innerHTML=rows;
+  return{end:end,eol:eol,series:series};
+}
+function bind(){
+  $("chem").addEventListener("change",function(e){state.chemId=e.target.value;render();});
+  var map={temp:"tempC",soc:"socPct",cpd:"cyclesPerDay",crate:"crate",years:"years"};
+  Object.keys(map).forEach(function(id){$(id).addEventListener("input",function(e){state[map[id]]=parseFloat(e.target.value);render();});});
+  $("dod").addEventListener("input",function(e){state.dodFrac=parseFloat(e.target.value)/100;render();});
+}
+bind();render();
+window.__app={CHEMISTRIES:CHEMISTRIES,R_GAS:R_GAS,T_REF_K:T_REF_K,arrhenius:arrhenius,
+  socFactor:socFactor,dodFactor:dodFactor,crateFactor:crateFactor,efcPerYear:efcPerYear,
+  fadeAt:fadeAt,simulate:simulate,yearsToSOH:yearsToSOH,state:state,render:render};
+</script>
+</body>
+</html>
